@@ -1,0 +1,19 @@
+services:
+  flash:
+    build: .
+    restart: unless-stopped
+    init: true
+    environment:
+      FLASH_TG_TOKEN: ${FLASH_TG_TOKEN}
+      FLASH_TG_CHAT_ID: ${FLASH_TG_CHAT_ID}
+      FLASH_FLOOR: ${FLASH_FLOOR}
+      DUCKDICE_API_KEY: ${DUCKDICE_API_KEY}
+      VNC_PASSWORD: ${VNC_PASSWORD}
+      FLASH_SYMBOL: ${FLASH_SYMBOL:-USDT}
+      FLASH_STALL_MINUTES: ${FLASH_STALL_MINUTES:-10}
+    ports:
+      - "127.0.0.1:6080:6080"
+    volumes:
+      - ${FLASH_DATA_DIR:-./data}:/data
+    shm_size: 1g
+    mem_limit: 3g

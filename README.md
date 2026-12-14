@@ -1,0 +1,80 @@
+# DuckDice Flash on a server
+
+A remote desktop on the server: a normal Chromium that you use through noVNC, exactly like your laptop browser.
+You log in, install Violentmonkey and your own userscript, load your preset and start it yourself.
+A small watcher reads your balance through DuckDice's public API and reports to Telegram. It never touches the page.
+
+## Safety
+- The browser profile in `data/` is your logged-in DuckDice session. Turn on 2FA and the withdrawal lock first.
+- noVNC listens on `127.0.0.1:6080` only, never a public port. Host nginx serves it over HTTPS behind a login
+  (see "Web access"), or use an SSH tunnel.
+- Chromium runs with `--no-sandbox`. Docker's default seccomp and AppArmor block Chromium's own sandbox, so the
+  container (non-root user, 3 GB cap) is the boundary. Use this browser for DuckDice only.
+- Telegram can only warn you. Add a stop rule to the preset itself, "PROFIT: Balance Below or equal <floor> -> Stop",
+  so DuckDice stops Flash in the middle of a run.
+
+## Prepare the server
+```sh
+mkdir -p /opt/duckdice-flash/data && cd /opt/duckdice-flash
+curl -fsSLo data/autobet-clicker.user.js \
+  https://raw.githubusercontent.com/snad1/duckdice-flash/main/userscripts/autobet-clicker.user.js
+chmod 700 data && chown -R 1000:1000 data
+```
+`data/` holds the browser profile (your DuckDice login) and survives every rebuild.
+
+## Deploy with Coolify
+1. New resource > Public Repository > `https://github.com/snad1/duckdice-flash`, branch `main`.
+2. Build Pack: Docker Compose, Base Directory `/`, Docker Compose Location `/compose.yml`.
+3. Environment variables: every key in `.env.example`, plus `FLASH_DATA_DIR=/opt/duckdice-flash/data`.
+4. Webhooks > GitHub: set a secret. In GitHub, Settings > Webhooks: payload URL
+   `https://<coolify>/webhooks/source/github/events/manual`, content type `application/json`, the same secret, push only.
+5. Deploy. After that every push to `main` rebuilds and restarts the container: Flash stops once, press START again.
+
+GitHub Actions only runs the tests; Coolify does the deploy.
+
+## Without Coolify
+```sh
+cp .env.example .env && chmod 600 .env && nano .env   # leave FLASH_DATA_DIR empty for ./data
+docker compose up -d --build
+```
+
+## First time in the browser
+1. Open your noVNC address (see "Web access") and log in.
+2. Enter `VNC_PASSWORD`.
+3. Log in to DuckDice. If Cloudflare shows a checkbox, click it.
+4. Install Violentmonkey from the Chrome Web Store. Open `chrome://extensions`, Violentmonkey > Details,
+   turn on "Allow access to file URLs". Then open `file:///data/autobet-clicker.user.js` and click Install.
+   (The server copy of `userscripts/autobet-clicker.user.js` lives in `data/`.)
+5. Open Dice > FLASH, Load Preset, check bet, chance and rules, then press START on the script's panel.
+6. Close the noVNC tab; the browser keeps running on the server. Send `/reset` so the change counts from now.
+
+## Web access
+Host nginx proxies `https://vnc.example.com` to `127.0.0.1:6080`, WebSocket included. The site has a
+login (`auth_basic`, file `/etc/nginx/vnc.htpasswd`), a rate limit of 60 requests a minute per IP (burst 300),
+and `noindex`. `/` opens `vnc.html` and connects on its own. Certbot provides the TLS certificate.
+
+- Read the login on the server: `cat /root/vnc-login.txt`.
+- New password:
+  `printf 'snad:%s\n' "$(openssl passwd -apr1 'NEW-PASSWORD')" > /etc/nginx/vnc.htpasswd && systemctl reload nginx`
+- Without the domain: `ssh -N -L 6080:127.0.0.1:6080 <server>`, then http://localhost:6080/vnc.html.
+
+## Telegram
+| Command | Does |
+|---|---|
+| `/status` | Balance, change since `/reset`, minutes since the balance last moved |
+| `/shot` | Screenshot of the server screen |
+| `/reset` | Count the change from the current balance |
+| `/reload` | Restart the browser (frees its memory); your login and the clicker stay. Press START after |
+| `/restart` | Restart the whole container: screen, browser and watcher |
+
+The DuckDice tab grows in memory while Flash runs; at the cap the kernel kills it and bets stop.
+Send `/reload` when the stall alert comes, or now and then as routine.
+
+Alerts, each once until it clears: balance below `FLASH_FLOOR`, no balance change for `FLASH_STALL_MINUTES`,
+balance can't be read. Plus an hourly update. The watcher reads the balance every 30 s.
+
+## Logs and updates
+Push to `main`; Coolify rebuilds. Logs are in Coolify, or `docker logs -f <container>` on the server.
+
+## Tests
+`pip install -r requirements.txt -r requirements-dev.txt`, then `APP_ENV=testing pytest -q`.
