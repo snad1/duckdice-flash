@@ -5,8 +5,8 @@ import logging
 
 import httpx
 
-COMMANDS = ("/status", "/shot", "/reset", "/reload", "/restart")
-HELP = "Commands: /status /shot /reset /reload /restart"
+COMMANDS = ("/status", "/shot", "/run", "/stop", "/reset", "/reload", "/restart")
+HELP = "Commands: /status /shot /run /stop /reset /reload /restart"
 
 log = logging.getLogger("flash.telegram")
 

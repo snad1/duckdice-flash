@@ -3,7 +3,8 @@ import asyncio
 import pytest
 
 from flash import watcher
-from flash.watcher import Watcher
+from flash.control import Control
+from flash.watcher import NO_ANSWER, Watcher
 
 
 class FakeTelegram:
@@ -15,6 +16,9 @@ class FakeTelegram:
 
     async def ack(self):
         self.events.append(("ack",))
+
+    async def send_photo(self, png, caption=""):
+        self.events.append(("photo", caption))
 
 
 class Exited(Exception):
@@ -56,3 +60,42 @@ def test_restart_replies_then_acks_then_exits(monkeypatch):
         ("ack",),
         ("exit", 1),
     ]
+
+
+class AppliesCommands(Control):
+    """Acts like the userscript: applies every command at once and reports the button text."""
+
+    def command(self, want):
+        command_id = super().command(want)
+        self.report({"running": want == "run", "button": "FLASHING", "applied": command_id})
+        return command_id
+
+
+def test_run_confirms_and_sends_a_screenshot(monkeypatch):
+    events = []
+
+    async def fake_shot():
+        return b"png"
+
+    monkeypatch.setattr(watcher, "screenshot", fake_shot)
+    w = Watcher(cfg=None, http=None, tg=FakeTelegram(events), control=AppliesCommands())
+    asyncio.run(w.handle("/run"))
+    assert events == [
+        ("send", "Clicker started. DuckDice button: FLASHING"),
+        ("photo", "Check the bet and preset. Send /stop if anything is wrong."),
+    ]
+    assert w.control.running is True
+
+
+def test_stop_confirms():
+    events = []
+    w = Watcher(cfg=None, http=None, tg=FakeTelegram(events), control=AppliesCommands())
+    asyncio.run(w.handle("/stop"))
+    assert events == [("send", "Clicker stopped. A Flash run already going finishes on its own.")]
+
+
+def test_run_without_a_clicker_says_so():
+    events = []
+    w = Watcher(cfg=None, http=None, tg=FakeTelegram(events), confirm_wait=0.3)
+    asyncio.run(w.handle("/run"))
+    assert events == [("send", NO_ANSWER)]

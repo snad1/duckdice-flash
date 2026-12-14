@@ -98,15 +98,16 @@ def test_balance_read_and_failure_hides_key(caplog):
     assert key not in caplog.text
 
 
-def test_reload_and_restart_are_commands():
+def test_control_commands_parse_and_start_is_only_help():
     def handler(request):
-        return httpx.Response(200, json=updates((OWNER, "/reload"), (OWNER, "/RESTART@FlashBot")))
+        return httpx.Response(200, json=updates((OWNER, "/reload"), (OWNER, "/RESTART@FlashBot"),
+                                                (OWNER, "/run"), (OWNER, "/stop"), (OWNER, "/start")))
 
     async def go():
         async with client(handler) as http:
             return await Telegram(http, TOKEN, OWNER).commands()
 
-    assert run(go()) == ["/reload", "/restart"]
+    assert run(go()) == ["/reload", "/restart", "/run", "/stop", "/help"]
 
 
 def test_ack_confirms_the_read_offset_without_waiting():

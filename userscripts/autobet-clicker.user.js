@@ -2,8 +2,9 @@
 // @name        Autobet Clicker duckdice.io (Draggable + Working Observer)
 // @namespace   Violentmonkey Scripts
 // @match       https://duckdice.io/*
-// @grant       none
-// @version     3.5
+// @grant       GM_xmlhttpRequest
+// @connect     127.0.0.1
+// @version     3.6
 // @author      -
 // @description Draggable panel with working observer logic
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=duckdice.io
@@ -188,10 +189,10 @@
     }
   }
 
-  function toggleAutobet() {
-    if (isDragging) return;
+  function setRunning(running) {
+    if (running === isRunning) return;
 
-    isRunning = !isRunning;
+    isRunning = running;
     updateStatus(isRunning);
 
     if (isRunning) {
@@ -203,6 +204,53 @@
       stopWatching();
     }
   }
+
+  function toggleAutobet() {
+    if (isDragging) return;
+    setRunning(!isRunning);
+  }
+
+  // Telegram /run and /stop reach the page through the watcher on 127.0.0.1 inside the server container.
+  // On a laptop nothing listens there, so the requests fail quietly and the panel works as before.
+  const CONTROL_URL = 'http://127.0.0.1:8765/clicker';
+  const APPLIED_KEY = 'flashClickerApplied';
+
+  function controlRequest(method, body, onLoad) {
+    GM_xmlhttpRequest({
+      method: method,
+      url: CONTROL_URL,
+      timeout: 1500,
+      headers: { 'X-Flash-Clicker': '1', 'Content-Type': 'application/json' },
+      data: body ? JSON.stringify(body) : undefined,
+      onload: onLoad || function () {},
+      onerror: function () {},
+      ontimeout: function () {}
+    });
+  }
+
+  function syncWithWatcher() {
+    controlRequest('GET', null, function (res) {
+      if (res.status === 200) {
+        try {
+          const cmd = JSON.parse(res.responseText);
+          if (cmd.id && cmd.id !== localStorage.getItem(APPLIED_KEY) && cmd.age < 60) {
+            setRunning(cmd.want === 'run');
+            localStorage.setItem(APPLIED_KEY, cmd.id);
+          }
+        } catch (e) {
+          console.log('Bad command from watcher');
+        }
+      }
+      const btn = document.querySelector(selector);
+      controlRequest('POST', {
+        running: isRunning,
+        button: btn ? btn.textContent.trim().toUpperCase().slice(0, 40) : '',
+        applied: localStorage.getItem(APPLIED_KEY) || ''
+      });
+    });
+  }
+
+  setInterval(syncWithWatcher, 2000);
 
   document.addEventListener('keydown', function(e) {
     if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 's') {

@@ -59,11 +59,22 @@ and `noindex`. `/` opens `vnc.html` and connects on its own. Certbot provides th
   `printf 'snad:%s\n' "$(openssl passwd -apr1 'NEW-PASSWORD')" > /etc/nginx/vnc.htpasswd && systemctl reload nginx`
 - Without the domain: `ssh -N -L 6080:127.0.0.1:6080 <server>`, then http://localhost:6080/vnc.html.
 
+## Telegram control of the clicker
+The clicker (v3.6) asks the watcher every 2 s for a command at `http://127.0.0.1:8765/clicker`, inside the
+container only, and reports its state back. After `/reload` or `/restart` it is STOPPED until you send `/run`;
+look at `/shot` first, since DuckDice may have dropped your preset. `/start` (sent by Telegram when a chat
+opens) never starts betting. A command not picked up within 60 s is dropped.
+
+To update the clicker: copy `userscripts/autobet-clicker.user.js` into the data folder, open
+`file:///data/autobet-clicker.user.js` in the server browser and click Reinstall in Violentmonkey.
+
 ## Telegram
 | Command | Does |
 |---|---|
-| `/status` | Balance, change since `/reset`, minutes since the balance last moved |
+| `/status` | Balance, change since `/reset`, minutes since the balance last moved, clicker state |
 | `/shot` | Screenshot of the server screen |
+| `/run` | Start the clicker. Replies once the page confirms, then sends a screenshot: check the bet and preset |
+| `/stop` | Stop the clicker. A Flash run already going finishes on its own |
 | `/reset` | Count the change from the current balance |
 | `/reload` | Restart the browser (frees its memory); your login and the clicker stay. Press START after |
 | `/restart` | Restart the whole container: screen, browser and watcher |
