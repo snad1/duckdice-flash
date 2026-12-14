@@ -9,6 +9,7 @@ import asyncio
 import json
 import secrets
 import time
+from dataclasses import dataclass
 
 HOST = "127.0.0.1"
 PORT = 8765
@@ -17,8 +18,20 @@ MAX_HEAD = 8192
 MAX_BODY = 1024
 COMMAND_TTL = 60.0
 SEEN_FOR = 10.0
+FORGET_AFTER = 600.0
+TABS_WARNING = "{n} DuckDice tabs are open: close the extra ones so only one runs Flash."
 REASONS = {200: "OK", 204: "No Content", 400: "Bad Request", 403: "Forbidden", 404: "Not Found",
            405: "Method Not Allowed", 413: "Payload Too Large"}
+
+
+@dataclass
+class Page:
+    """Latest report from one page load of the clicker."""
+    running: bool
+    button: str
+    applied: str
+    first_seen: float
+    seen_at: float
 
 
 class Control:
@@ -27,12 +40,7 @@ class Control:
         self.id = ""
         self.want = "stop"
         self.at = 0.0
-        self.running = False
-        self.button = ""
-        self.applied = ""
-        self.page = ""
-        self.reports = 0
-        self.seen_at: float | None = None
+        self.pages: dict[str, Page] = {}
 
     def command(self, want: str) -> str:
         self.id = secrets.token_hex(8)
@@ -51,30 +59,48 @@ class Control:
         applied, page = data.get("applied", ""), data.get("page", "")
         if not isinstance(running, bool) or not all(isinstance(v, str) for v in (button, applied, page)):
             raise ValueError("bad report")
-        self.running = running
-        self.button = button[:40]
-        self.applied = applied[:32]
-        self.page = page[:16]
-        self.reports += 1
-        self.seen_at = self.clock()
+        now = self.clock()
+        self.pages = {k: p for k, p in self.pages.items() if now - p.seen_at <= FORGET_AFTER}
+        page = page[:16]
+        first_seen = self.pages[page].first_seen if page in self.pages else now
+        self.pages[page] = Page(running, button[:40], applied[:32], first_seen, now)
+
+    def applied_by(self, command_id: str) -> str | None:
+        """The page that applied the command, or None."""
+        return next((key for key, p in self.pages.items() if p.applied == command_id), None)
 
     def has_pending(self) -> bool:
-        """A command is waiting that the clicker has not applied yet."""
-        return bool(self.pending()["id"]) and self.applied != self.id
+        """A command is waiting that no page has applied yet."""
+        return bool(self.pending()["id"]) and self.applied_by(self.id) is None
 
-    def clicker_line(self) -> str:
-        if self.seen_at is None or self.clock() - self.seen_at > SEEN_FOR:
+    def seen_at(self, page: str) -> float | None:
+        return self.pages[page].seen_at if page in self.pages else None
+
+    def live_pages(self) -> int:
+        return sum(1 for p in self.pages.values() if self.clock() - p.seen_at <= SEEN_FOR)
+
+    def tabs_warning(self) -> str | None:
+        n = self.live_pages()
+        return TABS_WARNING.format(n=n) if n > 1 else None
+
+    def clicker_line(self, page: str | None = None) -> str:
+        """State of the given page, else of the page seen most recently."""
+        state = self.pages.get(page) if page in self.pages else max(
+            self.pages.values(), key=lambda p: p.seen_at, default=None)
+        if state is None or self.clock() - state.seen_at > SEEN_FOR:
             return "Clicker: not seen (page loading, or script not installed)"
-        state = "RUNNING" if self.running else "STOPPED"
-        return f"Clicker: {state}, button {self.button or '?'} (seen {self.clock() - self.seen_at:.0f} s ago)"
+        word = "RUNNING" if state.running else "STOPPED"
+        return f"Clicker: {word}, button {state.button or '?'} (seen {self.clock() - state.seen_at:.0f} s ago)"
 
-    async def wait_applied(self, command_id: str, timeout: float) -> bool:
+    async def wait_applied(self, command_id: str, timeout: float) -> str | None:
+        """Wait until a page applies the command; return that page, or None on timeout."""
         deadline = self.clock() + timeout
         while self.clock() < deadline:
-            if self.applied == command_id:
-                return True
+            page = self.applied_by(command_id)
+            if page is not None:
+                return page
             await asyncio.sleep(0.25)
-        return self.applied == command_id
+        return self.applied_by(command_id)
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:

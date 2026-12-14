@@ -1,4 +1,5 @@
-from flash.recover import HEAL_AFTER, MAX_TRIES, RETRY_AFTER, WINDOW, Recover
+from flash.control import Page
+from flash.recover import HEAL_AFTER, MAX_TRIES, RELOAD_GAP, RETRY_AFTER, WINDOW, Recover
 
 
 class Clock:
@@ -9,6 +10,10 @@ class Clock:
         return self.now
 
 
+def page(clock, running=True, first_seen=None, seen_ago=0.0):
+    return Page(running, "FLASH", "", first_seen if first_seen is not None else clock.now - 100, clock.now - seen_ago)
+
+
 def armed():
     clock = Clock()
     recover = Recover(clock)
@@ -17,13 +22,14 @@ def armed():
 
 
 def test_disarmed_never_acts():
-    recover = Recover(Clock())
+    clock = Clock()
+    recover = Recover(clock)
     assert recover.tick(None) is None
-    assert recover.on_report("p2", False, False) is None
+    assert recover.check({"p2": page(clock, running=False)}, False) is None
     assert recover.line() == "Auto-recover: off"
 
 
-def test_quiet_page_heals_after_a_minute_then_resumes_on_the_new_page():
+def test_quiet_page_heals_after_a_minute_then_resumes_on_a_new_page():
     clock, recover = armed()
     seen = clock.now
     clock.now += HEAL_AFTER - 1
@@ -31,10 +37,12 @@ def test_quiet_page_heals_after_a_minute_then_resumes_on_the_new_page():
     clock.now += 1
     assert recover.tick(seen) == "heal"
     assert recover.tick(seen) is None
-    assert recover.on_report("p1", True, False) is None
-    assert recover.on_report("p2", False, False) == "resume"
+    old = {"p1": page(clock, seen_ago=HEAL_AFTER)}
+    assert recover.check(old, False) is None
+    clock.now += 5
+    pages = {**old, "p2": page(clock, running=False, first_seen=clock.now)}
+    assert recover.check(pages, False) == "resume"
     assert recover.page == "p2"
-    assert recover.on_report("p2", False, True) is None
     assert recover.line() == "Auto-recover: on (since /run)"
 
 
@@ -52,25 +60,43 @@ def test_restarted_page_that_stays_silent_is_retried_then_given_up():
 
 def test_tries_older_than_the_window_do_not_count():
     clock, recover = armed()
-    for _ in range(MAX_TRIES):
+    for n in range(MAX_TRIES):
         seen = clock.now
         clock.now += HEAL_AFTER
         assert recover.tick(seen) == "heal"
-        recover.on_report(f"p{clock.now}", False, False)
+        recover.check({f"n{n}": page(clock, first_seen=clock.now)}, False)
         clock.now += WINDOW / MAX_TRIES + 1
     seen = clock.now
     clock.now += HEAL_AFTER
     assert recover.tick(seen) == "heal"
 
 
-def test_reload_by_hand_and_panel_stop_disarm():
-    _, recover = armed()
-    assert recover.on_report("p9", False, False) == "manual_reload"
+def test_a_second_live_tab_is_ignored():
+    clock, recover = armed()
+    pages = {"p1": page(clock), "p2": page(clock, running=False, first_seen=clock.now)}
+    assert recover.check(pages, False) is None
+    assert recover.armed
+
+
+def test_armed_tab_crashing_beside_a_live_tab_still_heals():
+    clock, recover = armed()
+    pages = {"p1": page(clock, seen_ago=HEAL_AFTER), "p2": page(clock, first_seen=clock.now - 500)}
+    assert recover.check(pages, False) is None
+    assert recover.tick(pages["p1"].seen_at) == "heal"
+
+
+def test_reload_by_hand_replaces_the_armed_page():
+    clock, recover = armed()
+    last = clock.now - RELOAD_GAP - 1
+    pages = {"p1": page(clock, seen_ago=RELOAD_GAP + 1), "p9": page(clock, running=False, first_seen=last + 1)}
+    assert recover.check(pages, False) == "manual_reload"
     assert not recover.armed
-    _, recover = armed()
-    assert recover.on_report("p1", False, True) is None
-    assert recover.on_report("p1", True, False) is None
-    assert recover.on_report("p1", False, False) == "panel_stop"
+
+
+def test_panel_stop_on_the_armed_tab_disarms():
+    clock, recover = armed()
+    assert recover.check({"p1": page(clock, running=False)}, True) is None
+    assert recover.check({"p1": page(clock, running=False)}, False) == "panel_stop"
     assert not recover.armed
 
 
@@ -82,4 +108,4 @@ def test_disarm_stops_a_heal_in_progress():
     recover.disarm()
     clock.now += RETRY_AFTER
     assert recover.tick(seen) is None
-    assert recover.on_report("p2", False, False) is None
+    assert recover.check({"p2": page(clock, first_seen=clock.now)}, False) is None

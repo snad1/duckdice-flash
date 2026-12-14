@@ -1,8 +1,9 @@
 """Decides when to restart a dead DuckDice page while the owner has the clicker running.
 
 Armed by a confirmed /run, disarmed by anything the owner does by hand. A page that stops reporting is
-restarted; the restarted page (a new page id) gets the run command again. A new page id that the
-watcher did not cause is a reload by hand, which stays manual.
+restarted; a page that first reports after that restart gets the run command again. Only the armed
+page counts: other open tabs are ignored. The armed page going quiet while a page that appeared after
+its last report is alive is a reload by hand, which stays manual.
 """
 
 import time
@@ -10,6 +11,7 @@ import time
 HEAL_AFTER = 60.0
 RETRY_AFTER = 120.0
 MAX_TRIES = 3
+RELOAD_GAP = 10.0
 WINDOW = 1800.0
 
 
@@ -30,22 +32,31 @@ class Recover:
         self.armed = False
         self.healing_since = None
 
-    def on_report(self, page: str, running: bool, pending: bool) -> str | None:
-        """Classify the latest clicker report: "resume", "manual_reload", "panel_stop" or None."""
+    def check(self, pages: dict, pending: bool) -> str | None:
+        """Classify the pages' reports: "resume", "manual_reload", "panel_stop" or None."""
         if not self.armed:
             return None
+        now = self.clock()
         if self.healing_since is not None:
-            if page == self.page:
+            fresh = next((key for key, p in pages.items() if p.first_seen >= self.healing_since), None)
+            if fresh is None:
                 return None
-            self.page = page
+            self.page = fresh
             self.healing_since = None
             return "resume"
-        if page != self.page:
+        armed = pages.get(self.page)
+        if armed is None:
+            return None
+        if now - armed.seen_at <= RELOAD_GAP:
+            if not armed.running and not pending:
+                self.disarm()
+                return "panel_stop"
+            return None
+        replaced = any(key != self.page and p.first_seen >= armed.seen_at - 2 and now - p.seen_at <= RELOAD_GAP
+                       for key, p in pages.items())
+        if replaced:
             self.disarm()
             return "manual_reload"
-        if not running and not pending:
-            self.disarm()
-            return "panel_stop"
         return None
 
     def tick(self, seen_at: float | None) -> str | None:

@@ -47,7 +47,7 @@ def test_requests_without_the_header_or_off_path_are_refused():
     results = with_server(control, http("GET", header=False), http("GET", "/other"), http("DELETE"),
                           http("POST", body=b"x" * 2000))
     assert [status for status, _ in results] == [403, 404, 405, 413]
-    assert control.seen_at is None
+    assert control.pages == {}
 
 
 def test_get_returns_the_latest_command_until_it_expires():
@@ -69,8 +69,9 @@ def test_post_report_updates_the_clicker_state():
     report = json.dumps({"running": True, "button": "FLASHING", "applied": "abc", "page": "x" * 30}).encode()
     [(status, _)] = with_server(control, http("POST", body=report))
     assert status == 204
-    assert (control.running, control.button, control.applied) == (True, "FLASHING", "abc")
-    assert (control.page, control.reports) == ("x" * 16, 1)
+    state = control.pages["x" * 16]
+    assert (state.running, state.button, state.applied) == (True, "FLASHING", "abc")
+    assert control.applied_by("abc") == "x" * 16
     clock.now += 2
     assert control.clicker_line() == "Clicker: RUNNING, button FLASHING (seen 2 s ago)"
 
@@ -81,7 +82,7 @@ def test_bad_reports_are_rejected_without_changing_state():
                           http("POST", body=json.dumps({"running": "yes"}).encode()),
                           http("POST", body=b"[1, 2]"))
     assert [status for status, _ in results] == [400, 400, 400]
-    assert control.seen_at is None
+    assert control.pages == {}
 
 
 def test_clicker_not_seen_when_reports_stop():
@@ -90,4 +91,17 @@ def test_clicker_not_seen_when_reports_stop():
     assert control.clicker_line() == "Clicker: not seen (page loading, or script not installed)"
     control.report({"running": False, "button": "FLASH", "applied": ""})
     clock.now += 11
+    assert control.live_pages() == 0
     assert control.clicker_line() == "Clicker: not seen (page loading, or script not installed)"
+
+
+def test_two_live_tabs_give_a_warning_and_lines_follow_the_asked_page():
+    clock = Clock()
+    control = Control(clock)
+    control.report({"running": True, "button": "FLASHING", "applied": "a", "page": "p1"})
+    clock.now += 1
+    control.report({"running": False, "button": "FLASH", "applied": "a", "page": "p2"})
+    assert control.live_pages() == 2
+    assert control.tabs_warning() == "2 DuckDice tabs are open: close the extra ones so only one runs Flash."
+    assert control.clicker_line("p1").startswith("Clicker: RUNNING")
+    assert control.clicker_line().startswith("Clicker: STOPPED")

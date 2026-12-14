@@ -52,21 +52,25 @@ class Watcher:
         self.control = control or Control()
         self.confirm_wait = confirm_wait
         self.recover = recover or Recover()
-        self.reports_seen = 0
         self.state = State()
         self.last_summary = time.monotonic()
 
     def status(self) -> str:
-        return (f"{status_text(self.state, self.cfg.symbol, time.monotonic())}\n"
-                f"{self.control.clicker_line()}\n{self.recover.line()}")
+        lines = [status_text(self.state, self.cfg.symbol, time.monotonic()),
+                 self.control.clicker_line(self.recover.page if self.recover.armed else None),
+                 self.recover.line(), self.control.tabs_warning()]
+        return "\n".join(line for line in lines if line)
 
     async def start_clicker(self, first_line: str) -> bool:
         """Send the run command; once applied, arm auto-recover and confirm with a screenshot."""
         command_id = self.control.command("run")
-        if not await self.control.wait_applied(command_id, self.confirm_wait):
+        page = await self.control.wait_applied(command_id, self.confirm_wait)
+        if page is None:
             return False
-        self.recover.arm(self.control.page)
-        await self.tg.send(f"{first_line} DuckDice button: {self.control.button or '?'}")
+        self.recover.arm(page)
+        text = f"{first_line} DuckDice button: {self.control.pages[page].button or '?'}"
+        warning = self.control.tabs_warning()
+        await self.tg.send(f"{text}\n{warning}" if warning else text)
         png = await screenshot()
         if png is not None:
             await self.tg.send_photo(png, "Check the bet and preset. Send /stop if anything is wrong.")
@@ -80,25 +84,23 @@ class Watcher:
             return
         self.recover.disarm()
         command_id = self.control.command("stop")
-        if not await self.control.wait_applied(command_id, self.confirm_wait):
+        if await self.control.wait_applied(command_id, self.confirm_wait) is None:
             await self.tg.send(NO_ANSWER)
             return
         await self.tg.send("Clicker stopped. A Flash run already going finishes on its own.")
 
     async def guard_once(self) -> None:
-        """One auto-recover step: react to the newest clicker report, then to a page gone quiet."""
-        if self.control.reports != self.reports_seen:
-            self.reports_seen = self.control.reports
-            event = self.recover.on_report(self.control.page, self.control.running, self.control.has_pending())
-            if event == "resume":
-                if not await self.start_clicker("Page recovered, clicker running."):
-                    self.recover.disarm()
-                    await self.tg.send(NO_ANSWER + " Auto-recover is off.")
-            elif event == "manual_reload":
-                await self.tg.send("Page reloaded by hand: clicker stays stopped. Send /run to start.")
-            elif event == "panel_stop":
-                await self.tg.send("Clicker stopped on the page. Auto-recover is off.")
-        event = self.recover.tick(self.control.seen_at)
+        """One auto-recover step: react to the pages' reports, then to the armed page gone quiet."""
+        event = self.recover.check(self.control.pages, self.control.has_pending())
+        if event == "resume":
+            if not await self.start_clicker("Page recovered, clicker running."):
+                self.recover.disarm()
+                await self.tg.send(NO_ANSWER + " Auto-recover is off.")
+        elif event == "manual_reload":
+            await self.tg.send("Page reloaded by hand: clicker stays stopped. Send /run to start.")
+        elif event == "panel_stop":
+            await self.tg.send("Clicker stopped on the page. Auto-recover is off.")
+        event = self.recover.tick(self.control.seen_at(self.recover.page))
         if event == "heal":
             await self.tg.send(f"Page not responding for {HEAL_AFTER:.0f} s (crashed or blank). "
                                "Restarting the browser; the clicker starts again by itself.")

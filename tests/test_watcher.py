@@ -68,7 +68,7 @@ class AppliesCommands(Control):
 
     def command(self, want):
         command_id = super().command(want)
-        self.report({"running": want == "run", "button": "FLASHING", "applied": command_id})
+        self.report({"running": want == "run", "button": "FLASHING", "applied": command_id, "page": "p1"})
         return command_id
 
 
@@ -85,7 +85,7 @@ def test_run_confirms_and_sends_a_screenshot(monkeypatch):
         ("send", "Clicker started. DuckDice button: FLASHING"),
         ("photo", "Check the bet and preset. Send /stop if anything is wrong."),
     ]
-    assert w.control.running is True
+    assert w.control.pages["p1"].running is True
 
 
 def test_stop_confirms():
@@ -145,8 +145,9 @@ def test_crashed_page_is_restarted_and_the_clicker_resumed(monkeypatch):
         events.clear()
         clock.now += HEAL_AFTER
         await w.guard_once()
+        clock.now += 5
         control.page_id = "p2"
-        control.report({"running": False, "button": "FLASH", "applied": control.applied, "page": "p2"})
+        control.report({"running": False, "button": "FLASH", "applied": "", "page": "p2"})
         await w.guard_once()
 
     asyncio.run(scenario())
@@ -170,7 +171,8 @@ def test_reload_by_hand_turns_auto_recover_off(monkeypatch):
 
     async def scenario():
         await w.handle("/run")
-        control.report({"running": False, "button": "FLASH", "applied": control.applied, "page": "p9"})
+        clock.now += 12
+        control.report({"running": False, "button": "FLASH", "applied": "", "page": "p9"})
         await w.guard_once()
 
     asyncio.run(scenario())
@@ -188,3 +190,26 @@ def test_stop_and_reload_commands_disarm(monkeypatch):
         w.recover.arm("p1")
         asyncio.run(w.handle(command))
         assert not w.recover.armed
+
+
+def test_second_tab_keeps_auto_recover_on_and_warns(monkeypatch):
+    events = []
+    clock = Clock()
+
+    async def fake_shot():
+        return None
+
+    monkeypatch.setattr(watcher, "screenshot", fake_shot)
+    control = Page(clock, "p1")
+    control.report({"running": False, "button": "FLASH", "applied": "", "page": "p2"})
+    w = Watcher(cfg=None, http=None, tg=FakeTelegram(events), control=control, recover=Recover(clock))
+
+    async def scenario():
+        await w.handle("/run")
+        control.report({"running": False, "button": "FLASH", "applied": "", "page": "p2"})
+        await w.guard_once()
+
+    asyncio.run(scenario())
+    assert events[0] == ("send", "Clicker started. DuckDice button: FLASHING\n"
+                                 "2 DuckDice tabs are open: close the extra ones so only one runs Flash.")
+    assert w.recover.armed and w.recover.page == "p1"
