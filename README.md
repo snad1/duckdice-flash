@@ -13,28 +13,29 @@ A small watcher reads your balance through DuckDice's public API and reports to 
 - Telegram can only warn you. Add a stop rule to the preset itself, "PROFIT: Balance Below or equal <floor> -> Stop",
   so DuckDice stops Flash in the middle of a run.
 
-## Prepare the server
-```sh
-mkdir -p /opt/duckdice-flash/data && cd /opt/duckdice-flash
-curl -fsSLo data/autobet-clicker.user.js \
-  https://raw.githubusercontent.com/snad1/duckdice-flash/main/userscripts/autobet-clicker.user.js
-chmod 700 data && chown -R 1000:1000 data
-```
-`data/` holds the browser profile (your DuckDice login) and survives every rebuild.
-
 ## Deploy with Coolify
 1. New resource > Public Repository > `https://github.com/snad1/duckdice-flash`, branch `main`.
 2. Build Pack: Docker Compose, Base Directory `/`, Docker Compose Location `/compose.yml`.
-3. Environment variables: every key in `.env.example`, plus `FLASH_DATA_DIR=/opt/duckdice-flash/data`.
+3. Environment variables: every key in `.env.example`.
 4. Webhooks > GitHub: set a secret. In GitHub, Settings > Webhooks: payload URL
    `https://<coolify>/webhooks/source/github/events/manual`, content type `application/json`, the same secret, push only.
-5. Deploy. After that every push to `main` rebuilds and restarts the container: Flash stops once, press START again.
+5. Deploy once, then give the browser its data folder. Coolify binds `./data` to
+   `/data/coolify/applications/<app-uuid>/data`, keeps it across deploys, and creates it owned by root:
+   ```sh
+   D=/data/coolify/applications/<app-uuid>/data
+   curl -fsSLo $D/autobet-clicker.user.js \
+     https://raw.githubusercontent.com/snad1/duckdice-flash/main/userscripts/autobet-clicker.user.js
+   chown -R 1000:1000 $D && chmod 700 $D
+   ```
+   Restart the container. The folder holds the browser profile, so your DuckDice login survives every rebuild.
+6. Every push to `main` rebuilds and restarts the container: Flash stops once, press START again.
 
 GitHub Actions only runs the tests; Coolify does the deploy.
 
 ## Without Coolify
 ```sh
-cp .env.example .env && chmod 600 .env && nano .env   # leave FLASH_DATA_DIR empty for ./data
+cp .env.example .env && chmod 600 .env && nano .env
+mkdir -p data && cp userscripts/autobet-clicker.user.js data/ && chown -R 1000:1000 data && chmod 700 data
 docker compose up -d --build
 ```
 
