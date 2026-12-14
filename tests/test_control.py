@@ -66,10 +66,11 @@ def test_get_returns_the_latest_command_until_it_expires():
 def test_post_report_updates_the_clicker_state():
     clock = Clock()
     control = Control(clock)
-    report = json.dumps({"running": True, "button": "FLASHING", "applied": "abc"}).encode()
+    report = json.dumps({"running": True, "button": "FLASHING", "applied": "abc", "page": "x" * 30}).encode()
     [(status, _)] = with_server(control, http("POST", body=report))
     assert status == 204
     assert (control.running, control.button, control.applied) == (True, "FLASHING", "abc")
+    assert (control.page, control.reports) == ("x" * 16, 1)
     clock.now += 2
     assert control.clicker_line() == "Clicker: RUNNING, button FLASHING (seen 2 s ago)"
 

@@ -65,6 +65,15 @@ container only, and reports its state back. After `/reload` or `/restart` it is 
 look at `/shot` first, since DuckDice may have dropped your preset. `/start` (sent by Telegram when a chat
 opens) never starts betting. A command not picked up within 60 s is dropped.
 
+### Auto-recover
+A confirmed `/run` turns auto-recover on. If the page stops reporting for 60 s (tab crashed with
+"Aw, Snap", blank or frozen), the watcher restarts the browser and sends `/run` to the new page by itself,
+with a Telegram message and a screenshot. A restarted page that stays silent for 120 s is tried again;
+after 3 tries in 30 min it gives up and tells you.
+
+It turns off on `/stop`, STOP on the panel, `/reload`, `/restart`, a reload by hand in noVNC, and any
+container restart (a deploy never starts betting by itself). `/status` shows whether it is on.
+
 To update the clicker: copy `userscripts/autobet-clicker.user.js` into the data folder, open
 `file:///data/autobet-clicker.user.js` in the server browser and click Reinstall in Violentmonkey.
 

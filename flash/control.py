@@ -30,6 +30,8 @@ class Control:
         self.running = False
         self.button = ""
         self.applied = ""
+        self.page = ""
+        self.reports = 0
         self.seen_at: float | None = None
 
     def command(self, want: str) -> str:
@@ -45,13 +47,20 @@ class Control:
         return {"id": self.id, "want": self.want, "age": round(age, 1)}
 
     def report(self, data: dict) -> None:
-        running, button, applied = data.get("running"), data.get("button", ""), data.get("applied", "")
-        if not isinstance(running, bool) or not isinstance(button, str) or not isinstance(applied, str):
+        running, button = data.get("running"), data.get("button", "")
+        applied, page = data.get("applied", ""), data.get("page", "")
+        if not isinstance(running, bool) or not all(isinstance(v, str) for v in (button, applied, page)):
             raise ValueError("bad report")
         self.running = running
         self.button = button[:40]
         self.applied = applied[:32]
+        self.page = page[:16]
+        self.reports += 1
         self.seen_at = self.clock()
+
+    def has_pending(self) -> bool:
+        """A command is waiting that the clicker has not applied yet."""
+        return bool(self.pending()["id"]) and self.applied != self.id
 
     def clicker_line(self) -> str:
         if self.seen_at is None or self.clock() - self.seen_at > SEEN_FOR:

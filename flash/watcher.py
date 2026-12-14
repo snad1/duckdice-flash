@@ -12,12 +12,14 @@ from .config import ConfigError, load_config
 from .control import Control, serve
 from .duckapi import read_balance
 from .logic import State, check, status_text
+from .recover import HEAL_AFTER, MAX_TRIES, Recover
 from .telegram import HELP, Telegram
 
 POLL = 30.0
 SUMMARY_EVERY = 3600.0
 SHOT = "/tmp/shot.png"
 CONFIRM_WAIT = 15.0
+GUARD_EVERY = 5.0
 NO_ANSWER = ("The clicker did not answer: the page is not loaded or the script is not installed. "
              "Check /shot.")
 
@@ -43,31 +45,78 @@ async def restart_browser() -> bool:
 
 class Watcher:
     def __init__(self, cfg, http: httpx.AsyncClient, tg: Telegram, control: Control | None = None,
-                 confirm_wait: float = CONFIRM_WAIT):
+                 confirm_wait: float = CONFIRM_WAIT, recover: Recover | None = None):
         self.cfg = cfg
         self.http = http
         self.tg = tg
         self.control = control or Control()
         self.confirm_wait = confirm_wait
+        self.recover = recover or Recover()
+        self.reports_seen = 0
         self.state = State()
         self.last_summary = time.monotonic()
 
     def status(self) -> str:
-        return f"{status_text(self.state, self.cfg.symbol, time.monotonic())}\n{self.control.clicker_line()}"
+        return (f"{status_text(self.state, self.cfg.symbol, time.monotonic())}\n"
+                f"{self.control.clicker_line()}\n{self.recover.line()}")
 
-    async def drive(self, want: str) -> None:
-        """Send a run or stop command to the clicker and report once it has applied it."""
-        command_id = self.control.command(want)
+    async def start_clicker(self, first_line: str) -> bool:
+        """Send the run command; once applied, arm auto-recover and confirm with a screenshot."""
+        command_id = self.control.command("run")
         if not await self.control.wait_applied(command_id, self.confirm_wait):
-            await self.tg.send(NO_ANSWER)
-            return
-        if want == "stop":
-            await self.tg.send("Clicker stopped. A Flash run already going finishes on its own.")
-            return
-        await self.tg.send(f"Clicker started. DuckDice button: {self.control.button or '?'}")
+            return False
+        self.recover.arm(self.control.page)
+        await self.tg.send(f"{first_line} DuckDice button: {self.control.button or '?'}")
         png = await screenshot()
         if png is not None:
             await self.tg.send_photo(png, "Check the bet and preset. Send /stop if anything is wrong.")
+        return True
+
+    async def drive(self, want: str) -> None:
+        """Handle /run and /stop from the owner."""
+        if want == "run":
+            if not await self.start_clicker("Clicker started."):
+                await self.tg.send(NO_ANSWER)
+            return
+        self.recover.disarm()
+        command_id = self.control.command("stop")
+        if not await self.control.wait_applied(command_id, self.confirm_wait):
+            await self.tg.send(NO_ANSWER)
+            return
+        await self.tg.send("Clicker stopped. A Flash run already going finishes on its own.")
+
+    async def guard_once(self) -> None:
+        """One auto-recover step: react to the newest clicker report, then to a page gone quiet."""
+        if self.control.reports != self.reports_seen:
+            self.reports_seen = self.control.reports
+            event = self.recover.on_report(self.control.page, self.control.running, self.control.has_pending())
+            if event == "resume":
+                if not await self.start_clicker("Page recovered, clicker running."):
+                    self.recover.disarm()
+                    await self.tg.send(NO_ANSWER + " Auto-recover is off.")
+            elif event == "manual_reload":
+                await self.tg.send("Page reloaded by hand: clicker stays stopped. Send /run to start.")
+            elif event == "panel_stop":
+                await self.tg.send("Clicker stopped on the page. Auto-recover is off.")
+        event = self.recover.tick(self.control.seen_at)
+        if event == "heal":
+            await self.tg.send(f"Page not responding for {HEAL_AFTER:.0f} s (crashed or blank). "
+                               "Restarting the browser; the clicker starts again by itself.")
+            await restart_browser()
+        elif event == "heal_again":
+            await self.tg.send(f"Page still not responding. Restarting the browser again "
+                               f"(try {len(self.recover.tries)} of {MAX_TRIES}).")
+            await restart_browser()
+        elif event == "give_up":
+            await self.tg.send(f"Auto-recover gave up after {MAX_TRIES} tries in 30 min. Check /shot and noVNC.")
+
+    async def guard(self) -> None:
+        while True:
+            try:
+                await self.guard_once()
+            except Exception:
+                log.exception("Auto-recover step failed")
+            await asyncio.sleep(GUARD_EVERY)
 
     async def handle(self, command: str) -> None:
         if command == "/status":
@@ -84,11 +133,13 @@ class Watcher:
             self.state.baseline = self.state.balance
             await self.tg.send(f"Baseline reset.\n{self.status()}")
         elif command == "/reload":
+            self.recover.disarm()
             if await restart_browser():
                 await self.tg.send("Restarting the browser. Check /shot in a minute and press START if needed.")
             else:
                 await self.tg.send("The browser was not running. It starts again within a few seconds.")
         elif command == "/restart":
+            self.recover.disarm()
             await self.tg.send("Restarting everything. The watcher says hello again in about 30 s.")
             await self.tg.ack()
             log.info("Restart requested from Telegram")
@@ -132,7 +183,7 @@ async def main() -> None:
         server = await serve(control)
         watcher = Watcher(cfg, http, tg, control)
         await tg.send("Watcher is up. Flash itself runs in the browser: check it in noVNC. " + HELP)
-        await asyncio.gather(watcher.listen(), watcher.watch(), server.serve_forever())
+        await asyncio.gather(watcher.listen(), watcher.watch(), watcher.guard(), server.serve_forever())
 
 
 if __name__ == "__main__":

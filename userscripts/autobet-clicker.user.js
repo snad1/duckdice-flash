@@ -4,7 +4,7 @@
 // @match       https://duckdice.io/*
 // @grant       GM_xmlhttpRequest
 // @connect     127.0.0.1
-// @version     3.6
+// @version     3.7
 // @author      -
 // @description Draggable panel with working observer logic
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=duckdice.io
@@ -214,6 +214,7 @@
   // On a laptop nothing listens there, so the requests fail quietly and the panel works as before.
   const CONTROL_URL = 'http://127.0.0.1:8765/clicker';
   const APPLIED_KEY = 'flashClickerApplied';
+  const PAGE_ID = Math.random().toString(36).slice(2, 10);
 
   function controlRequest(method, body, onLoad) {
     GM_xmlhttpRequest({
@@ -245,7 +246,8 @@
       controlRequest('POST', {
         running: isRunning,
         button: btn ? btn.textContent.trim().toUpperCase().slice(0, 40) : '',
-        applied: localStorage.getItem(APPLIED_KEY) || ''
+        applied: localStorage.getItem(APPLIED_KEY) || '',
+        page: PAGE_ID
       });
     });
   }

@@ -4,6 +4,7 @@ import pytest
 
 from flash import watcher
 from flash.control import Control
+from flash.recover import HEAL_AFTER, Recover
 from flash.watcher import NO_ANSWER, Watcher
 
 
@@ -99,3 +100,91 @@ def test_run_without_a_clicker_says_so():
     w = Watcher(cfg=None, http=None, tg=FakeTelegram(events), confirm_wait=0.3)
     asyncio.run(w.handle("/run"))
     assert events == [("send", NO_ANSWER)]
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+class Page(AppliesCommands):
+    """A clicker on one page load that applies commands as they come."""
+
+    def __init__(self, clock, page):
+        super().__init__(clock)
+        self.page_id = page
+
+    def command(self, want):
+        command_id = Control.command(self, want)
+        self.report({"running": want == "run", "button": "FLASHING", "applied": command_id, "page": self.page_id})
+        return command_id
+
+
+def test_crashed_page_is_restarted_and_the_clicker_resumed(monkeypatch):
+    events = []
+    clock = Clock()
+
+    async def fake_shot():
+        return b"png"
+
+    async def fake_restart():
+        events.append(("pkill",))
+        return True
+
+    monkeypatch.setattr(watcher, "screenshot", fake_shot)
+    monkeypatch.setattr(watcher, "restart_browser", fake_restart)
+    control = Page(clock, "p1")
+    w = Watcher(cfg=None, http=None, tg=FakeTelegram(events), control=control, recover=Recover(clock))
+
+    async def scenario():
+        await w.handle("/run")
+        await w.guard_once()
+        events.clear()
+        clock.now += HEAL_AFTER
+        await w.guard_once()
+        control.page_id = "p2"
+        control.report({"running": False, "button": "FLASH", "applied": control.applied, "page": "p2"})
+        await w.guard_once()
+
+    asyncio.run(scenario())
+    assert events[0][0] == "send" and events[0][1].startswith("Page not responding for 60 s")
+    assert events[1] == ("pkill",)
+    assert events[2] == ("send", "Page recovered, clicker running. DuckDice button: FLASHING")
+    assert events[3][0] == "photo"
+    assert w.recover.armed and w.recover.page == "p2"
+
+
+def test_reload_by_hand_turns_auto_recover_off(monkeypatch):
+    events = []
+    clock = Clock()
+
+    async def fake_shot():
+        return None
+
+    monkeypatch.setattr(watcher, "screenshot", fake_shot)
+    control = Page(clock, "p1")
+    w = Watcher(cfg=None, http=None, tg=FakeTelegram(events), control=control, recover=Recover(clock))
+
+    async def scenario():
+        await w.handle("/run")
+        control.report({"running": False, "button": "FLASH", "applied": control.applied, "page": "p9"})
+        await w.guard_once()
+
+    asyncio.run(scenario())
+    assert events[-1] == ("send", "Page reloaded by hand: clicker stays stopped. Send /run to start.")
+    assert not w.recover.armed
+
+
+def test_stop_and_reload_commands_disarm(monkeypatch):
+    async def fake_restart():
+        return True
+
+    monkeypatch.setattr(watcher, "restart_browser", fake_restart)
+    for command in ("/stop", "/reload"):
+        w = Watcher(cfg=None, http=None, tg=FakeTelegram([]), control=AppliesCommands())
+        w.recover.arm("p1")
+        asyncio.run(w.handle(command))
+        assert not w.recover.armed
