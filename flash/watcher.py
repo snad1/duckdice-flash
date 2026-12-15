@@ -69,7 +69,7 @@ class Watcher:
             return False
         self.recover.arm(page)
         text = f"{first_line} DuckDice button: {self.control.pages[page].button or '?'}"
-        warning = self.control.tabs_warning()
+        warning = self.control.tabs_warning(since=self.control.at)
         await self.tg.send(f"{text}\n{warning}" if warning else text)
         png = await screenshot()
         if png is not None:
@@ -100,8 +100,13 @@ class Watcher:
             await self.tg.send("Page reloaded by hand: clicker stays stopped. Send /run to start.")
         elif event == "panel_stop":
             await self.tg.send("Clicker stopped on the page. Auto-recover is off.")
-        event = self.recover.tick(self.control.seen_at(self.recover.page))
-        if event == "heal":
+        moved_at = None if self.state.unreadable else self.state.moved_at
+        event = self.recover.tick(self.control.seen_at(self.recover.page), moved_at, self.cfg.stall_seconds)
+        if event == "unstick":
+            await self.tg.send(f"Flash looks stuck: no balance change for {self.cfg.stall_seconds / 60:.0f} min "
+                               "while the clicker runs. Restarting the browser; the clicker starts again by itself.")
+            await restart_browser()
+        elif event == "heal":
             await self.tg.send(f"Page not responding for {HEAL_AFTER:.0f} s (crashed or blank). "
                                "Restarting the browser; the clicker starts again by itself.")
             await restart_browser()

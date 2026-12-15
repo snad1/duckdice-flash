@@ -76,11 +76,12 @@ class Control:
     def seen_at(self, page: str) -> float | None:
         return self.pages[page].seen_at if page in self.pages else None
 
-    def live_pages(self) -> int:
-        return sum(1 for p in self.pages.values() if self.clock() - p.seen_at <= SEEN_FOR)
+    def live_pages(self, since: float = 0.0) -> int:
+        """Pages seen in the last few seconds, and not before `since`."""
+        return sum(1 for p in self.pages.values() if self.clock() - p.seen_at <= SEEN_FOR and p.seen_at >= since)
 
-    def tabs_warning(self) -> str | None:
-        n = self.live_pages()
+    def tabs_warning(self, since: float = 0.0) -> str | None:
+        n = self.live_pages(since)
         return TABS_WARNING.format(n=n) if n > 1 else None
 
     def clicker_line(self, page: str | None = None) -> str:

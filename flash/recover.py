@@ -1,7 +1,8 @@
 """Decides when to restart a dead DuckDice page while the owner has the clicker running.
 
 Armed by a confirmed /run, disarmed by anything the owner does by hand. A page that stops reporting is
-restarted; a page that first reports after that restart gets the run command again. Only the armed
+restarted, and so is a live page whose bets have stopped (no balance change for the stall time, as when
+Flash hangs on FLASHING); a page that first reports after that restart gets the run command again. Only the armed
 page counts: other open tabs are ignored. The armed page going quiet while a page that appeared after
 its last report is alive is a reload by hand, which stays manual.
 """
@@ -20,12 +21,14 @@ class Recover:
         self.clock = clock
         self.armed = False
         self.page = ""
+        self.armed_at = 0.0
         self.healing_since: float | None = None
         self.tries: list[float] = []
 
     def arm(self, page: str) -> None:
         self.armed = True
         self.page = page
+        self.armed_at = self.clock()
         self.healing_since = None
 
     def disarm(self) -> None:
@@ -59,15 +62,23 @@ class Recover:
             return "manual_reload"
         return None
 
-    def tick(self, seen_at: float | None) -> str | None:
-        """Return "heal", "heal_again" or "give_up" when the page has gone quiet, else None."""
+    def tick(self, seen_at: float | None, moved_at: float | None = None,
+             stall_seconds: float | None = None) -> str | None:
+        """Return "heal" (page quiet), "unstick" (bets stopped), "heal_again" or "give_up", else None.
+
+        moved_at is the last balance change, or None while the balance can't be read; the stall time
+        counts from the later of that change and the moment the clicker was armed.
+        """
         if not self.armed:
             return None
         now = self.clock()
         if self.healing_since is None:
-            if seen_at is not None and now - seen_at < HEAL_AFTER:
+            if seen_at is None or now - seen_at >= HEAL_AFTER:
+                event = "heal"
+            elif stall_seconds and moved_at is not None and now - max(moved_at, self.armed_at) >= stall_seconds:
+                event = "unstick"
+            else:
                 return None
-            event = "heal"
         elif now - self.healing_since >= RETRY_AFTER:
             event = "heal_again"
         else:

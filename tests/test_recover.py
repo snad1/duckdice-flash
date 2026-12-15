@@ -109,3 +109,21 @@ def test_disarm_stops_a_heal_in_progress():
     clock.now += RETRY_AFTER
     assert recover.tick(seen) is None
     assert recover.check({"p2": page(clock, first_seen=clock.now)}, False) is None
+
+
+def test_bets_stopped_on_a_live_page_unsticks_after_the_stall_time():
+    clock, recover = armed()
+    moved = clock.now - 3600
+    clock.now += 299
+    assert recover.tick(clock.now, moved, 300) is None
+    clock.now += 1
+    assert recover.tick(clock.now, moved, 300) == "unstick"
+    assert recover.healing_since == clock.now
+
+
+def test_no_unstick_while_the_balance_cannot_be_read_or_moves():
+    clock, recover = armed()
+    clock.now += 1000
+    assert recover.tick(clock.now, None, 300) is None
+    assert recover.tick(clock.now, clock.now - 10, 300) is None
+    assert recover.tick(clock.now, clock.now - 1000, None) is None

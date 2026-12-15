@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -102,6 +103,9 @@ def test_run_without_a_clicker_says_so():
     assert events == [("send", NO_ANSWER)]
 
 
+CFG = SimpleNamespace(stall_seconds=300.0, symbol="DECOY")
+
+
 class Clock:
     def __init__(self):
         self.now = 1000.0
@@ -137,7 +141,7 @@ def test_crashed_page_is_restarted_and_the_clicker_resumed(monkeypatch):
     monkeypatch.setattr(watcher, "screenshot", fake_shot)
     monkeypatch.setattr(watcher, "restart_browser", fake_restart)
     control = Page(clock, "p1")
-    w = Watcher(cfg=None, http=None, tg=FakeTelegram(events), control=control, recover=Recover(clock))
+    w = Watcher(cfg=CFG, http=None, tg=FakeTelegram(events), control=control, recover=Recover(clock))
 
     async def scenario():
         await w.handle("/run")
@@ -167,7 +171,7 @@ def test_reload_by_hand_turns_auto_recover_off(monkeypatch):
 
     monkeypatch.setattr(watcher, "screenshot", fake_shot)
     control = Page(clock, "p1")
-    w = Watcher(cfg=None, http=None, tg=FakeTelegram(events), control=control, recover=Recover(clock))
+    w = Watcher(cfg=CFG, http=None, tg=FakeTelegram(events), control=control, recover=Recover(clock))
 
     async def scenario():
         await w.handle("/run")
@@ -202,7 +206,7 @@ def test_second_tab_keeps_auto_recover_on_and_warns(monkeypatch):
     monkeypatch.setattr(watcher, "screenshot", fake_shot)
     control = Page(clock, "p1")
     control.report({"running": False, "button": "FLASH", "applied": "", "page": "p2"})
-    w = Watcher(cfg=None, http=None, tg=FakeTelegram(events), control=control, recover=Recover(clock))
+    w = Watcher(cfg=CFG, http=None, tg=FakeTelegram(events), control=control, recover=Recover(clock))
 
     async def scenario():
         await w.handle("/run")
@@ -213,3 +217,41 @@ def test_second_tab_keeps_auto_recover_on_and_warns(monkeypatch):
     assert events[0] == ("send", "Clicker started. DuckDice button: FLASHING\n"
                                  "2 DuckDice tabs are open: close the extra ones so only one runs Flash.")
     assert w.recover.armed and w.recover.page == "p1"
+
+
+def test_stuck_flash_on_a_live_page_restarts_and_resumes(monkeypatch):
+    events = []
+    clock = Clock()
+
+    async def fake_shot():
+        return None
+
+    async def fake_restart():
+        events.append(("pkill",))
+        return True
+
+    monkeypatch.setattr(watcher, "screenshot", fake_shot)
+    monkeypatch.setattr(watcher, "restart_browser", fake_restart)
+    control = Page(clock, "p1")
+    w = Watcher(cfg=CFG, http=None, tg=FakeTelegram(events), control=control, recover=Recover(clock))
+    w.state.balance, w.state.moved_at = 100.0, clock.now
+
+    async def scenario():
+        await w.handle("/run")
+        events.clear()
+        for _ in range(int(CFG.stall_seconds // 30)):
+            clock.now += 30
+            control.report({"running": True, "button": "FLASHING", "applied": control.pages["p1"].applied,
+                            "page": "p1"})
+            await w.guard_once()
+        clock.now += 5
+        control.page_id = "p2"
+        control.report({"running": False, "button": "FLASH", "applied": "", "page": "p2"})
+        await w.guard_once()
+
+    asyncio.run(scenario())
+    assert events[0] == ("send", "Flash looks stuck: no balance change for 5 min while the clicker runs. "
+                                 "Restarting the browser; the clicker starts again by itself.")
+    assert events[1] == ("pkill",)
+    assert events[2] == ("send", "Page recovered, clicker running. DuckDice button: FLASHING")
+    assert w.recover.armed and w.recover.page == "p2"

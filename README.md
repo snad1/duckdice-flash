@@ -16,7 +16,8 @@ A small watcher reads your balance through DuckDice's public API and reports to 
 ## Deploy with Coolify
 1. New resource > Public Repository > `https://github.com/snad1/duckdice-flash`, branch `main`.
 2. Build Pack: Docker Compose, Base Directory `/`, Docker Compose Location `/compose.yml`.
-3. Environment variables: every key in `.env.example`.
+3. Environment variables: every key in `.env.example`. Change them in Coolify, not in a file on the server,
+   then redeploy: the container reads only Coolify's values.
 4. Webhooks > GitHub: set a secret. In GitHub, Settings > Webhooks: payload URL
    `https://<coolify>/webhooks/source/github/events/manual`, content type `application/json`, the same secret, push only.
 5. Deploy once, then give the browser its data folder. Coolify binds `./data` to
@@ -66,9 +67,11 @@ look at `/shot` first, since DuckDice may have dropped your preset. `/start` (se
 opens) never starts betting. A command not picked up within 60 s is dropped.
 
 ### Auto-recover
-A confirmed `/run` turns auto-recover on. If the page stops reporting for 60 s (tab crashed with
-"Aw, Snap", blank or frozen), the watcher restarts the browser and sends `/run` to the new page by itself,
-with a Telegram message and a screenshot. A restarted page that stays silent for 120 s is tried again;
+A confirmed `/run` turns auto-recover on. The watcher restarts the browser and sends `/run` to the new
+page by itself, with a Telegram message and a screenshot, when:
+- the page stops reporting for 60 s (tab crashed with "Aw, Snap", blank or frozen), or
+- the page is alive but the balance has not changed for `FLASH_STALL_MINUTES` (Flash stuck on FLASHING).
+  This waits while the balance can't be read. A restarted page that stays silent for 120 s is tried again;
 after 3 tries in 30 min it gives up and tells you.
 
 It turns off on `/stop`, STOP on the panel, `/reload`, `/restart`, a reload by hand in noVNC, and any
